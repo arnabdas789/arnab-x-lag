@@ -2,43 +2,58 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>ARNAB × LAG // Raft Consensus & Chaos Engine</title>
+  <title>ARNAB × LAG v2.0 // Raft Consensus, Snapshots & Chaos Topology</title>
   <style>
     body { margin: 0; background: #070b14; color: #f1f5f9; font-family: ui-monospace, SFMono-Regular, monospace; }
     header { padding: 16px 24px; border-bottom: 1px solid #1e293b; display: flex; justify-content: space-between; align-items: center; }
     h1 { margin: 0; font-size: 18px; letter-spacing: 2px; color: #f59e0b; }
-    .toolbar { display: flex; gap: 8px; flex-wrap: wrap; padding: 16px 24px; background: #0b1120; border-bottom: 1px solid #1e293b; }
+    .toolbar { display: flex; gap: 8px; flex-wrap: wrap; padding: 14px 24px; background: #0b1120; border-bottom: 1px solid #1e293b; }
     button { background: #1e293b; color: #f8fafc; border: 1px solid #334155; padding: 8px 12px; border-radius: 6px; cursor: pointer; font-family: inherit; font-weight: bold; }
     button.primary { background: #f59e0b; color: #070b14; border-color: #f59e0b; }
+    button.info { background: #0284c7; color: #fff; border-color: #0284c7; }
     button.danger { background: #dc2626; color: #fff; border-color: #dc2626; }
-    .nodes { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; padding: 24px; }
-    .node { background: #0f172a; border: 2px solid #1e293b; border-radius: 10px; padding: 16px; }
+    .layout { display: grid; grid-template-columns: 360px 1fr; gap: 16px; padding: 20px; }
+    svg { width: 100%; height: 320px; background: #0b1120; border: 1px solid #1e293b; border-radius: 10px; }
+    .nodes { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }
+    .node { background: #0f172a; border: 2px solid #1e293b; border-radius: 10px; padding: 14px; }
     .node.LEADER { border-color: #10b981; box-shadow: 0 0 20px rgba(16, 185, 129, 0.15); }
     .node.CANDIDATE { border-color: #f59e0b; }
     .node.DEAD { border-color: #ef4444; opacity: 0.6; }
-    .role { font-size: 12px; padding: 2px 8px; border-radius: 4px; background: #1e293b; }
-    .meta { margin-top: 12px; font-size: 12px; color: #94a3b8; line-height: 1.6; }
+    .role { font-size: 11px; padding: 2px 8px; border-radius: 4px; background: #1e293b; }
+    .meta { margin-top: 10px; font-size: 12px; color: #94a3b8; line-height: 1.55; }
   </style>
 </head>
 <body>
   <header>
-    <h1>ARNAB × LAG // RAFT CONSENSUS &amp; CHAOS ENGINE</h1>
+    <h1>ARNAB × LAG v2.0 // RAFT + SNAPSHOTS + CHAOS</h1>
     <div id="net">Net: initializing...</div>
   </header>
   <div class="toolbar">
     <button class="primary" onclick="propose()">+ Propose WAL Command</button>
-    <button class="danger" onclick="chaos({action:'kill-leader'})">Kill Current Leader</button>
-    <button onclick="chaos({action:'lag', minLagMs:180, maxLagMs:500, dropRate:0.3})">Inject Heavy LAG (180-500ms + 30% Drop)</button>
-    <button onclick="chaos({action:'heal-lag'})">Heal Network &amp; Lag</button>
-    <button onclick="chaos({action:'revive-all'})">Revive Dead Nodes</button>
+    <button class="info" onclick="chaos({action:'compact'})">Compact WAL Snapshot</button>
+    <button class="danger" onclick="chaos({action:'kill-leader'})">Kill Leader</button>
+    <button onclick="chaos({action:'partition', nodeId:'arnab-5'})">Partition arnab-5</button>
+    <button onclick="chaos({action:'lag', minLagMs:180, maxLagMs:500, dropRate:0.3})">Heavy LAG (180-500ms)</button>
+    <button onclick="chaos({action:'heal-lag'})">Heal Network</button>
+    <button onclick="chaos({action:'revive-all'})">Revive Nodes</button>
   </div>
-  <div class="nodes" id="nodes"></div>
+  <div class="layout">
+    <svg id="topo" viewBox="0 0 340 320"></svg>
+    <div class="nodes" id="nodes"></div>
+  </div>
   <script>
+    const POS = {
+      'arnab-1': [170, 44],
+      'arnab-2': [290, 130],
+      'arnab-3': [245, 265],
+      'arnab-4': [95, 265],
+      'arnab-5': [50, 130],
+    };
     async function propose() {
       await fetch('/api/propose', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ command: 'SET_KEY_' + Math.floor(Math.random() * 9999) })
+        body: JSON.stringify({ command: 'TX_' + Math.floor(Math.random() * 9999) })
       });
     }
     async function chaos(payload) {
@@ -48,11 +63,36 @@
         body: JSON.stringify(payload)
       });
     }
+    function renderTopology(data) {
+      const svg = document.getElementById('topo');
+      let out = '';
+      const ids = Object.keys(POS);
+      for (let i = 0; i < ids.length; i++) {
+        for (let j = i + 1; j < ids.length; j++) {
+          const [x1, y1] = POS[ids[i]], [x2, y2] = POS[ids[j]];
+          out += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#1e293b" stroke-width="1.2"/>`;
+        }
+      }
+      for (const p of (data.network.packets || [])) {
+        if (!POS[p.from] || !POS[p.to]) continue;
+        const [x1, y1] = POS[p.from], [x2, y2] = POS[p.to];
+        const col = p.type === 'InstallSnapshot' ? '#38bdf8' : (p.status === 'dropped' ? '#ef4444' : '#f59e0b');
+        out += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${col}" stroke-width="2" stroke-dasharray="4 3"/>`;
+      }
+      for (const n of data.nodes) {
+        const [x, y] = POS[n.id] || [170, 160];
+        const fill = n.role === 'LEADER' ? '#10b981' : (n.role === 'DEAD' ? '#ef4444' : '#38bdf8');
+        out += `<circle cx="${x}" cy="${y}" r="22" fill="#0f172a" stroke="${fill}" stroke-width="2.5"/>`;
+        out += `<text x="${x}" y="${y+4}" text-anchor="middle" fill="#fff" font-size="10" font-weight="bold">${n.id.replace('arnab-','N')}</text>`;
+      }
+      svg.innerHTML = out;
+    }
     async function poll() {
       const res = await fetch('/api/state');
       const data = await res.json();
       document.getElementById('net').textContent =
-        `Lag: ${data.network.minLagMs}-${data.network.maxLagMs}ms | Drop: ${(data.network.dropRate*100).toFixed(0)}% | Delivered: ${data.network.stats.delivered}/${data.network.stats.sent}`;
+        `Lag: ${data.network.minLagMs}-${data.network.maxLagMs}ms | Drop: ${(data.network.dropRate*100).toFixed(0)}% | Snapshots: ${data.network.stats.snapshots} | Delivered: ${data.network.stats.delivered}/${data.network.stats.sent}`;
+      renderTopology(data);
       document.getElementById('nodes').innerHTML = data.nodes.map(n => `
         <div class="node ${n.role}">
           <div style="display:flex;justify-content:space-between;align-items:center">
@@ -61,8 +101,9 @@
           </div>
           <div class="meta">
             Term: <b>${n.term}</b> | Leader: <b>${n.leaderId || 'none'}</b><br/>
-            WAL Entries: <b>${n.logLen}</b> | Committed: <b>${n.commitIndex}</b><br/>
-            Applied: <code>${JSON.stringify(n.applied)}</code>
+            WAL Index: <b>${n.logLen}</b> (Active: <b>${n.activeSegments}</b> | Snap: <b>${n.snapshotIndex}</b>)<br/>
+            Committed: <b>${n.commitIndex}</b> | Applied: <b>${n.appliedCount}</b><br/>
+            Tail: <code>${JSON.stringify(n.applied)}</code>
           </div>
         </div>
       `).join('');

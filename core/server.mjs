@@ -27,6 +27,7 @@ export function createCluster(nodeIds = ['arnab-1', 'arnab-2', 'arnab-3', 'arnab
           maxLagMs: bus.maxLagMs,
           dropRate: bus.dropRate,
           stats: bus.stats,
+          packets: bus.recentPackets.slice(-10),
         },
         nodes: nodes.map((n) => n.status()),
       };
@@ -74,13 +75,19 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         if (action === 'kill-leader') {
           const leader = cluster.nodes.find((n) => n.alive && n.role === 'LEADER');
           if (leader) leader.stop();
+        } else if (action === 'compact') {
+          for (const n of cluster.nodes) if (n.alive) n.compactSnapshot();
         } else if (action === 'revive-all') {
           cluster.bus.heal();
           for (const n of cluster.nodes) if (!n.alive) n.start();
         } else if (action === 'partition' && nodeId) {
           cluster.bus.isolate(nodeId);
         } else if (action === 'lag') {
-          cluster.bus.setLag(Number(minLagMs ?? 120), Number(maxLagMs ?? 450), Number(dropRate ?? 0.25));
+          cluster.bus.setLag(
+            Number(minLagMs ?? 120),
+            Number(maxLagMs ?? 450),
+            Number(dropRate ?? 0.25)
+          );
         } else if (action === 'heal-lag') {
           cluster.bus.setLag(5, 25, 0.02);
           cluster.bus.heal();
@@ -97,6 +104,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   });
 
   server.listen(port, () => {
-    console.log(`ARNAB x LAG Raft Consensus & Chaos War Room running on http://localhost:${port}`);
+    console.log(`ARNAB x LAG v2.0 (InstallSnapshot + SVG Topology) running on http://localhost:${port}`);
   });
 }

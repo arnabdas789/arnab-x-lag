@@ -8,6 +8,9 @@ function crc32(str) {
 export class WriteAheadLog {
   constructor(filePath = null) {
     this.filePath = filePath;
+    this.snapshotIndex = 0;
+    this.snapshotTerm = 0;
+    this.snapshotState = [];
     this.entries = [];
     if (filePath && fs.existsSync(filePath)) {
       this.recover();
@@ -15,8 +18,9 @@ export class WriteAheadLog {
   }
 
   append(entry) {
+    const nextIdx = this.lastIndex() + 1;
     const record = {
-      index: this.entries.length + 1,
+      index: nextIdx,
       term: entry.term,
       command: entry.command,
       ts: Date.now(),
@@ -31,20 +35,47 @@ export class WriteAheadLog {
   }
 
   truncateFrom(index) {
-    if (index <= 1) {
+    if (index <= this.snapshotIndex + 1) {
       this.entries = [];
     } else {
-      this.entries = this.entries.slice(0, index - 1);
+      const keepCount = index - 1 - this.snapshotIndex;
+      this.entries = this.entries.slice(0, Math.max(0, keepCount));
     }
-    if (this.filePath) {
-      const raw = this.entries
-        .map((r) => {
-          const p = JSON.stringify(r);
-          return `${crc32(p)}|${p}`;
-        })
-        .join('\n');
-      fs.writeFileSync(this.filePath, raw ? raw + '\n' : '', 'utf8');
-    }
+    this.rewriteDisk();
+  }
+
+  compact(upToIndex, upToTerm, stateSnapshot) {
+    if (upToIndex <= this.snapshotIndex) return false;
+    const dropCount = Math.min(this.entries.length, upToIndex - this.snapshotIndex);
+    this.entries = this.entries.slice(dropCount);
+    this.snapshotIndex = upToIndex;
+    this.snapshotTerm = upToTerm;
+    this.snapshotState = [...stateSnapshot];
+    this.rewriteDisk();
+    return true;
+  }
+
+  installSnapshot({ lastIncludedIndex, lastIncludedTerm, data }) {
+    if (lastIncludedIndex <= this.snapshotIndex) return false;
+    const retainFrom = lastIncludedIndex - this.snapshotIndex;
+    this.entries = retainFrom < this.entries.length ? this.entries.slice(retainFrom) : [];
+    this.snapshotIndex = lastIncludedIndex;
+    this.snapshotTerm = lastIncludedTerm;
+    this.snapshotState = [...data];
+    this.rewriteDisk();
+    return true;
+  }
+
+  rewriteDisk() {
+    if (!this.filePath) return;
+    const snapHeader = `SNAP|${this.snapshotIndex}|${this.snapshotTerm}|${JSON.stringify(this.snapshotState)}\n`;
+    const raw = this.entries
+      .map((r) => {
+        const p = JSON.stringify(r);
+        return `${crc32(p)}|${p}`;
+      })
+      .join('\n');
+    fs.writeFileSync(this.filePath, snapHeader + (raw ? raw + '\n' : ''), 'utf8');
   }
 
   recover() {
@@ -52,6 +83,13 @@ export class WriteAheadLog {
     this.entries = [];
     for (const line of raw.split('\n')) {
       if (!line.trim()) continue;
+      if (line.startsWith('SNAP|')) {
+        const [, idx, term, stateJson] = line.split('|');
+        this.snapshotIndex = Number(idx);
+        this.snapshotTerm = Number(term);
+        this.snapshotState = JSON.parse(stateJson || '[]');
+        continue;
+      }
       const sep = line.indexOf('|');
       if (sep === -1) continue;
       const sum = line.slice(0, sep);
@@ -64,14 +102,28 @@ export class WriteAheadLog {
   }
 
   lastIndex() {
-    return this.entries.length;
+    return this.snapshotIndex + this.entries.length;
   }
 
   lastTerm() {
-    return this.entries.length > 0 ? this.entries[this.entries.length - 1].term : 0;
+    if (this.entries.length > 0) return this.entries[this.entries.length - 1].term;
+    return this.snapshotTerm;
   }
 
   get(index) {
-    return this.entries[index - 1] || null;
+    if (index <= this.snapshotIndex || index > this.lastIndex()) return null;
+    return this.entries[index - 1 - this.snapshotIndex] || null;
+  }
+
+  termAt(index) {
+    if (index === 0) return 0;
+    if (index === this.snapshotIndex) return this.snapshotTerm;
+    const entry = this.get(index);
+    return entry ? entry.term : -1;
+  }
+
+  sliceFrom(index) {
+    const start = Math.max(0, index - 1 - this.snapshotIndex);
+    return this.entries.slice(start);
   }
 }

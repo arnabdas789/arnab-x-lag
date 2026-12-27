@@ -13,8 +13,8 @@ export class RaftNode {
     this.leaderId = null;
     this.alive = true;
 
-    this.commitIndex = 0;
-    this.stateMachine = [];
+    this.commitIndex = this.wal.snapshotIndex;
+    this.stateMachine = [...this.wal.snapshotState];
     this.nextIndex = new Map();
     this.matchIndex = new Map();
     this.votesReceived = new Set();
@@ -86,7 +86,10 @@ export class RaftNode {
     }
     this.broadcastAppendEntries();
     clearInterval(this.heartbeatTimer);
-    this.heartbeatTimer = setInterval(() => this.broadcastAppendEntries(), Math.floor(this.electionBaseMs / 3));
+    this.heartbeatTimer = setInterval(
+      () => this.broadcastAppendEntries(),
+      Math.floor(this.electionBaseMs / 3)
+    );
   }
 
   propose(command) {
@@ -99,17 +102,36 @@ export class RaftNode {
     return { ok: true, record };
   }
 
+  compactSnapshot() {
+    if (this.commitIndex <= this.wal.snapshotIndex) return false;
+    const term = this.wal.termAt(this.commitIndex);
+    if (term < 0) return false;
+    return this.wal.compact(this.commitIndex, term, this.stateMachine);
+  }
+
   broadcastAppendEntries() {
     if (!this.alive || this.role !== 'LEADER') return;
     for (const peer of this.peers) {
-      const prevIdx = (this.nextIndex.get(peer) || 1) - 1;
-      const prevEntry = this.wal.get(prevIdx);
-      const entries = this.wal.entries.slice(prevIdx);
+      const nextIdx = this.nextIndex.get(peer) || 1;
+      if (nextIdx <= this.wal.snapshotIndex) {
+        this.bus.send(this.id, peer, 'InstallSnapshot', {
+          term: this.currentTerm,
+          leaderId: this.id,
+          lastIncludedIndex: this.wal.snapshotIndex,
+          lastIncludedTerm: this.wal.snapshotTerm,
+          data: this.wal.snapshotState,
+        });
+        continue;
+      }
+
+      const prevIdx = nextIdx - 1;
+      const prevTerm = this.wal.termAt(prevIdx);
+      const entries = this.wal.sliceFrom(nextIdx);
       this.bus.send(this.id, peer, 'AppendEntries', {
         term: this.currentTerm,
         leaderId: this.id,
         prevLogIndex: prevIdx,
-        prevLogTerm: prevEntry ? prevEntry.term : 0,
+        prevLogTerm: prevTerm,
         entries,
         leaderCommit: this.commitIndex,
       });
@@ -177,6 +199,43 @@ export class RaftNode {
       return;
     }
 
+    if (type === 'InstallSnapshot') {
+      if (msg.term < this.currentTerm) {
+        this.bus.send(this.id, fromId, 'InstallSnapshotResp', {
+          term: this.currentTerm,
+          success: false,
+          matchIndex: 0,
+        });
+        return;
+      }
+      this.role = 'FOLLOWER';
+      this.leaderId = msg.leaderId;
+      this.resetElectionTimer();
+
+      if (msg.lastIncludedIndex > this.wal.snapshotIndex) {
+        this.wal.installSnapshot(msg);
+        this.commitIndex = Math.max(this.commitIndex, msg.lastIncludedIndex);
+        this.stateMachine = [...msg.data];
+        this.applyCommitted();
+      }
+
+      this.bus.send(this.id, fromId, 'InstallSnapshotResp', {
+        term: this.currentTerm,
+        success: true,
+        matchIndex: Math.max(this.wal.lastIndex(), msg.lastIncludedIndex),
+      });
+      return;
+    }
+
+    if (type === 'InstallSnapshotResp') {
+      if (this.role === 'LEADER' && msg.term === this.currentTerm && msg.success) {
+        this.matchIndex.set(fromId, msg.matchIndex);
+        this.nextIndex.set(fromId, msg.matchIndex + 1);
+        this.advanceCommitIndex();
+      }
+      return;
+    }
+
     if (type === 'AppendEntries') {
       if (msg.term < this.currentTerm) {
         this.bus.send(this.id, fromId, 'AppendEntriesResp', {
@@ -191,8 +250,8 @@ export class RaftNode {
       this.resetElectionTimer();
 
       if (msg.prevLogIndex > 0) {
-        const prev = this.wal.get(msg.prevLogIndex);
-        if (!prev || prev.term !== msg.prevLogTerm) {
+        const prevTerm = this.wal.termAt(msg.prevLogIndex);
+        if (prevTerm === -1 || prevTerm !== msg.prevLogTerm) {
           this.bus.send(this.id, fromId, 'AppendEntriesResp', {
             term: this.currentTerm,
             success: false,
@@ -243,8 +302,11 @@ export class RaftNode {
       term: this.currentTerm,
       leaderId: this.leaderId,
       logLen: this.wal.lastIndex(),
+      activeSegments: this.wal.entries.length,
+      snapshotIndex: this.wal.snapshotIndex,
       commitIndex: this.commitIndex,
-      applied: this.stateMachine.slice(-5),
+      appliedCount: this.stateMachine.length,
+      applied: this.stateMachine.slice(-4),
       isolated: this.bus.partitions.has(this.id),
     };
   }

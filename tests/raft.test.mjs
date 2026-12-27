@@ -8,32 +8,48 @@ import { createCluster } from '../core/server.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-test('WriteAheadLog persists entries with checksums and detects corruption on recovery', () => {
+test('WriteAheadLog persists entries with checksums, compacts snapshots, and recovers cleanly', () => {
   const tmpFile = path.join(os.tmpdir(), `arnab-wal-${Date.now()}.log`);
   const wal = new WriteAheadLog(tmpFile);
   wal.append({ term: 1, command: 'INIT_CLUSTER' });
   wal.append({ term: 2, command: 'TX_ALPHA' });
-  fs.appendFileSync(tmpFile, 'deadbeef|{"index":3,"term":2,"command":"CORRUPTED"}\n');
+  wal.append({ term: 2, command: 'TX_BETA' });
+  assert.equal(wal.compact(2, 2, ['INIT_CLUSTER', 'TX_ALPHA']), true);
+  assert.equal(wal.entries.length, 1);
 
+  fs.appendFileSync(tmpFile, 'deadbeef|{"index":4,"term":2,"command":"CORRUPTED"}\n');
   const recovered = new WriteAheadLog(tmpFile);
-  assert.equal(recovered.lastIndex(), 2);
-  assert.equal(recovered.get(2).command, 'TX_ALPHA');
+  assert.equal(recovered.snapshotIndex, 2);
+  assert.equal(recovered.lastIndex(), 3);
+  assert.equal(recovered.get(3).command, 'TX_BETA');
   fs.unlinkSync(tmpFile);
 });
 
-test('5-node Raft cluster elects a single leader, replicates log, and fails over when leader dies', async () => {
+test('5-node Raft cluster elects leader, compacts log, catches up partitioned node via InstallSnapshot, and fails over', async () => {
   const cluster = createCluster(['n1', 'n2', 'n3', 'n4', 'n5']);
   try {
     await sleep(650);
     const leaders = cluster.nodes.filter((n) => n.alive && n.role === 'LEADER');
     assert.equal(leaders.length, 1);
-
     const firstLeader = leaders[0];
-    const res = firstLeader.propose('DEPLOY_V1');
-    assert.equal(res.ok, true);
 
-    await sleep(250);
-    assert.ok(firstLeader.commitIndex >= 1);
+    // Partition a follower, commit 5 entries on majority, and compact leader WAL
+    const follower = cluster.nodes.find((n) => n.id !== firstLeader.id);
+    cluster.bus.isolate(follower.id);
+
+    for (let i = 1; i <= 5; i++) {
+      assert.equal(firstLeader.propose(`CMD_${i}`).ok, true);
+    }
+    await sleep(300);
+    assert.ok(firstLeader.commitIndex >= 5);
+    assert.equal(firstLeader.compactSnapshot(), true);
+    assert.ok(firstLeader.wal.snapshotIndex >= 5);
+
+    // Heal partition and verify lagging follower fast-forwards via InstallSnapshot RPC
+    cluster.bus.heal(follower.id);
+    await sleep(400);
+    assert.equal(follower.wal.snapshotIndex, firstLeader.wal.snapshotIndex);
+    assert.equal(follower.stateMachine.length, firstLeader.stateMachine.length);
 
     // Kill leader and verify automatic failover election
     firstLeader.stop();
