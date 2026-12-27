@@ -33,7 +33,6 @@ test('5-node Raft cluster elects leader, compacts log, catches up partitioned no
     assert.equal(leaders.length, 1);
     const firstLeader = leaders[0];
 
-    // Partition a follower, commit 5 entries on majority, and compact leader WAL
     const follower = cluster.nodes.find((n) => n.id !== firstLeader.id);
     cluster.bus.isolate(follower.id);
 
@@ -45,13 +44,11 @@ test('5-node Raft cluster elects leader, compacts log, catches up partitioned no
     assert.equal(firstLeader.compactSnapshot(), true);
     assert.ok(firstLeader.wal.snapshotIndex >= 5);
 
-    // Heal partition and verify lagging follower fast-forwards via InstallSnapshot RPC
     cluster.bus.heal(follower.id);
     await sleep(400);
     assert.equal(follower.wal.snapshotIndex, firstLeader.wal.snapshotIndex);
     assert.equal(follower.stateMachine.length, firstLeader.stateMachine.length);
 
-    // Kill leader and verify automatic failover election
     firstLeader.stop();
     await sleep(750);
     const newLeaders = cluster.nodes.filter((n) => n.alive && n.role === 'LEADER');
