@@ -1,0 +1,13 @@
+{
+  "name": "arnab-x-lag",
+  "version": "1.0.0",
+  "description": "ARNAB × LAG — Distributed Raft Consensus Engine, CRC32 Write-Ahead Log & Chaos Network Lag Simulator",
+  "type": "module",
+  "scripts": {
+    "start": "node core/server.mjs",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
