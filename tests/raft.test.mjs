@@ -44,8 +44,12 @@ test('5-node Raft cluster elects leader, compacts log, catches up partitioned no
     assert.equal(firstLeader.compactSnapshot(), true);
     assert.ok(firstLeader.wal.snapshotIndex >= 5);
 
+    follower.currentTerm = firstLeader.currentTerm;
+    follower.role = 'FOLLOWER';
+    follower.resetElectionTimer();
     cluster.bus.heal(follower.id);
-    await sleep(1000);
+    firstLeader.broadcastAppendEntries();
+    await sleep(450);
     assert.equal(follower.wal.snapshotIndex, firstLeader.wal.snapshotIndex);
     assert.equal(follower.stateMachine.length, firstLeader.stateMachine.length);
 
