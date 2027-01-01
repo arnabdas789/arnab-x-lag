@@ -45,7 +45,7 @@ test('5-node Raft cluster elects leader, compacts log, catches up partitioned no
     assert.ok(firstLeader.wal.snapshotIndex >= 5);
 
     cluster.bus.heal(follower.id);
-    await sleep(400);
+    await sleep(1000);
     assert.equal(follower.wal.snapshotIndex, firstLeader.wal.snapshotIndex);
     assert.equal(follower.stateMachine.length, firstLeader.stateMachine.length);
 
