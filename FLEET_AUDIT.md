@@ -1,7 +1,7 @@
-# arnab-x-lag — Deep AST & Security Audit (Pass #1)
+# arnab-x-lag — Deep AST & Security Audit (Pass #2)
 
-- **Last Verified:** `2027-01-02 14:00:43 IST`
-- **Total Files:** `16` | **Total Lines:** `896`
+- **Last Verified:** `2027-01-02 14:02:55 IST`
+- **Total Files:** `18` | **Total Lines:** `914`
 - **Python AST Functions/Classes:** `0` | **JS Functions:** `3`
 - **Security Sink Warnings:** `1`
-- **Merkle Seal:** `24AC11E3C68BC421`
+- **Merkle Seal:** `75322AE6DBBB1C9A`
